@@ -18,7 +18,7 @@ plugins {
     id("org.jetbrains.dokka") version "1.9.20"
     java
     id("org.gradle.test-retry") version "1.4.0"
-    id("com.github.ben-manes.versions") version "0.42.0"
+    id("com.github.ben-manes.versions") version "0.67.0"
     id("com.vanniktech.maven.publish") version "0.28.0"
     signing
 }

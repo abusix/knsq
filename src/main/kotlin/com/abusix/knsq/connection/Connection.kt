@@ -180,7 +180,14 @@ internal abstract class Connection(
     }
 
     private fun wrapCompression(streamPair: StreamPair) {
-        if (config.deflate) {
+        // Only enable a compression the client asked for in IDENTIFY, regardless of what the server reports.
+        if (config.deflate && !clientConfig.deflate) {
+            throw KNSQException("nsqd enabled deflate compression but it was not requested in ClientConfig")
+        }
+        if (config.snappy && !clientConfig.snappy) {
+            throw KNSQException("nsqd enabled snappy compression but it was not requested in ClientConfig")
+        }
+        if (clientConfig.deflate && config.deflate) {
             logger.debug("adding deflate compression")
             val inflateIn = InflaterInputStream(streamPair.input, Inflater(true), 32768)
             val deflateOut = DeflaterOutputStream(
@@ -189,7 +196,7 @@ internal abstract class Connection(
             setStreams(inflateIn, deflateOut, streamPair)
             streamPair.isBuffered = true
             checkIsOK(readNonHeartbeatFrame())
-        } else if (config.snappy) {
+        } else if (clientConfig.snappy && config.snappy) {
             logger.debug("adding snappy compression")
             val snappyIn = SnappyFramedInputStream(streamPair.input)
             val snappyOut = SnappyFramedOutputStream(streamPair.output)

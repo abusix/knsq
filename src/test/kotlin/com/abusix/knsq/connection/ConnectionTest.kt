@@ -17,15 +17,22 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.lang.reflect.InvocationTargetException
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.Executors
+import java.util.zip.Deflater
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.InflaterInputStream
 import kotlin.reflect.KMutableProperty
 import kotlin.reflect.full.memberFunctions
 import kotlin.reflect.full.memberProperties
 import kotlin.reflect.jvm.isAccessible
 import kotlin.test.*
+import org.xerial.snappy.SnappyFramedInputStream
+import org.xerial.snappy.SnappyFramedOutputStream
 
 class ConnectionTest {
     private val clientConfig = ClientConfig()
@@ -389,6 +396,125 @@ class ConnectionTest {
             .getter.apply { isAccessible = true }.call(pair)
         assertSame(setInput, input)
         assertSame(setOutput, output)
+    }
+
+    private val okFrame = byteArrayOf(0, 0, 0, 6, 0, 0, 0, 0) + "OK".toByteArray()
+
+    private val streamPairClass get() = Connection::class.nestedClasses.first { it.simpleName!!.contains("StreamPair") }
+
+    private fun connectionFor(clientConfig: ClientConfig, serverConfig: ConnectionConfig): Connection {
+        val connection = object : Connection(clientConfig, HostAndPort.fromHost("localhost"), executor) {
+            override fun onIncomingMessage(message: Message) {}
+        }
+        connection.setPrivateProperty("config", serverConfig)
+        return connection
+    }
+
+    private fun newStreamPair(input: InputStream, output: OutputStream): Any =
+        streamPairClass.constructors.first().apply { isAccessible = true }.call(input, output, false)
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> Any.streamPairProperty(name: String): T =
+        streamPairClass.memberProperties.first { it.name == name }
+            .getter.apply { isAccessible = true }.call(this) as T
+
+    private fun snappyFramed(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        SnappyFramedOutputStream(out).use { it.write(data) }
+        return out.toByteArray()
+    }
+
+    private fun deflated(data: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        DeflaterOutputStream(out, Deflater(6, true)).use { it.write(data) }
+        return out.toByteArray()
+    }
+
+    private fun assertStreamsUntouched(pair: Any, input: InputStream, output: OutputStream) {
+        assertSame(input, pair.streamPairProperty<InputStream>("input"))
+        assertSame(output, pair.streamPairProperty<OutputStream>("output"))
+    }
+
+    @Test
+    fun testWrapCompressionRejectsSnappyNotRequested() {
+        val connection = connectionFor(ClientConfig(), connectionConfig.copy(snappy = true))
+        val input = ByteArrayInputStream(snappyFramed(okFrame))
+        val output = ByteArrayOutputStream()
+        val pair = newStreamPair(input, output)
+
+        val e = assertFailsWith<KNSQException> { connection.invokePrivate<Unit>("wrapCompression", pair) }
+        assertTrue(e.message!!.contains("snappy"))
+        assertStreamsUntouched(pair, input, output)
+        assertEquals(0, output.size())
+    }
+
+    @Test
+    fun testWrapCompressionRejectsDeflateNotRequested() {
+        val connection = connectionFor(ClientConfig(), connectionConfig.copy(deflate = true))
+        val input = ByteArrayInputStream(deflated(okFrame))
+        val output = ByteArrayOutputStream()
+        val pair = newStreamPair(input, output)
+
+        val e = assertFailsWith<KNSQException> { connection.invokePrivate<Unit>("wrapCompression", pair) }
+        assertTrue(e.message!!.contains("deflate"))
+        assertStreamsUntouched(pair, input, output)
+        assertEquals(0, output.size())
+    }
+
+    @Test
+    fun testWrapCompressionRejectsSnappyWhenOnlyDeflateRequested() {
+        val connection = connectionFor(ClientConfig(deflate = true), connectionConfig.copy(snappy = true))
+        val input = ByteArrayInputStream(snappyFramed(okFrame))
+        val output = ByteArrayOutputStream()
+        val pair = newStreamPair(input, output)
+
+        assertFailsWith<KNSQException> { connection.invokePrivate<Unit>("wrapCompression", pair) }
+        assertStreamsUntouched(pair, input, output)
+    }
+
+    @Test
+    fun testWrapCompressionSnappyRequestedAndConfirmed() {
+        val connection = connectionFor(ClientConfig(snappy = true), connectionConfig.copy(snappy = true))
+        val pair = newStreamPair(ByteArrayInputStream(snappyFramed(okFrame)), ByteArrayOutputStream())
+
+        connection.invokePrivate<Unit>("wrapCompression", pair)
+        assertTrue(pair.streamPairProperty<InputStream>("input") is SnappyFramedInputStream)
+        assertTrue(pair.streamPairProperty<OutputStream>("output") is SnappyFramedOutputStream)
+    }
+
+    @Test
+    fun testWrapCompressionDeflateRequestedAndConfirmed() {
+        val connection = connectionFor(ClientConfig(deflate = true), connectionConfig.copy(deflate = true))
+        val pair = newStreamPair(ByteArrayInputStream(deflated(okFrame)), ByteArrayOutputStream())
+
+        connection.invokePrivate<Unit>("wrapCompression", pair)
+        assertTrue(pair.streamPairProperty<InputStream>("input") is InflaterInputStream)
+        assertTrue(pair.streamPairProperty<OutputStream>("output") is DeflaterOutputStream)
+        assertTrue(pair.streamPairProperty<Boolean>("isBuffered"))
+    }
+
+    @Test
+    fun testWrapCompressionNoCompressionOnEitherSide() {
+        val connection = connectionFor(ClientConfig(), connectionConfig)
+        val input = ByteArrayInputStream(byteArrayOf())
+        val output = ByteArrayOutputStream()
+        val pair = newStreamPair(input, output)
+
+        connection.invokePrivate<Unit>("wrapCompression", pair)
+        assertStreamsUntouched(pair, input, output)
+        assertEquals(0, output.size())
+    }
+
+    @Test
+    fun testWrapCompressionRequestedButNotConfirmed() {
+        val connection = connectionFor(ClientConfig(snappy = true), connectionConfig)
+        val input = ByteArrayInputStream(byteArrayOf())
+        val output = ByteArrayOutputStream()
+        val pair = newStreamPair(input, output)
+
+        connection.invokePrivate<Unit>("wrapCompression", pair)
+        assertStreamsUntouched(pair, input, output)
+        assertEquals(0, output.size())
     }
 }
 

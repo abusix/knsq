@@ -19,7 +19,7 @@ plugins {
     java
     id("org.gradle.test-retry") version "1.4.0"
     id("com.github.ben-manes.versions") version "0.42.0"
-    id("com.vanniktech.maven.publish") version "0.28.0"
+    id("com.vanniktech.maven.publish") version "0.37.0"
     signing
 }
 

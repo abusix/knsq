@@ -31,7 +31,7 @@ jobs:
           DOCKER_HOST: tcp://docker:2375/
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Dependencies
         run: |

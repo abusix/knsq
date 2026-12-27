@@ -32,7 +32,7 @@ jobs:
     container: gradle:8-jdk17
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Build Docs
         run: |
           gradle dokkaHtml dokkaJavadoc
